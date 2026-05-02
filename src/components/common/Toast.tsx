@@ -26,7 +26,7 @@ export function Toast({ id, message, type, onRemove }: ToastProps) {
 
   return (
     <div
-      className={`toast-enter flex items-center gap-2.5 px-4 py-3 rounded-2xl border backdrop-blur-xl shadow-xl ${colors[type]}`}
+      className={`toast-enter pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-2xl border backdrop-blur-xl shadow-xl ${colors[type]}`}
       role="alert"
     >
       <Icon className="w-4 h-4 shrink-0" />

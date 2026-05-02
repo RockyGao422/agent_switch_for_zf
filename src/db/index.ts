@@ -18,12 +18,21 @@ class AgentSwitchDB extends Dexie {
       userPreferences: '++id',
       personalityTags: '++id, date, agentId, [date+agentId]',
     }).upgrade((tx) => {
-      // Add agentId to existing messages (derive from parent conversation)
-      return tx.table('messages').toCollection().modify(async (msg) => {
-        if (!msg.agentId) {
-          const conv = await tx.table('conversations').get(msg.conversationId);
-          msg.agentId = conv?.agentId || 'deepseek';
+      // Migrate isArchived from boolean to 0/1
+      return tx.table('conversations').toCollection().modify((conv) => {
+        if (typeof conv.isArchived === 'boolean') {
+          conv.isArchived = conv.isArchived ? 1 : 0;
+        } else if (conv.isArchived === undefined || conv.isArchived === null) {
+          conv.isArchived = 0;
         }
+      }).then(() => {
+        // Add agentId to existing messages (derive from parent conversation)
+        return tx.table('messages').toCollection().modify(async (msg) => {
+          if (!msg.agentId) {
+            const conv = await tx.table('conversations').get(msg.conversationId);
+            msg.agentId = conv?.agentId || 'deepseek';
+          }
+        });
       });
     });
   }

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useAppContext } from '@/context/AppContext';
 import { useAgentContext } from '@/context/AgentContext';
 import { useAppDetection } from '@/hooks/useAppDetection';
@@ -7,9 +8,10 @@ import { getStorageUsage, formatBytes } from '@/utils/storage';
 import { isDebugMode } from '@/utils/platform';
 import { AGENTS } from '@/constants/agents';
 import {
-  Sun, Moon, Download, Upload, Trash2, Smartphone, Monitor, Check, AlertTriangle, Database,
+  Sun, Moon, Download, Upload, Trash2, Smartphone, Monitor, Check, AlertTriangle, Database, ArrowLeft, Accessibility as AccessibilityIcon,
 } from 'lucide-react';
 import type { AgentId } from '@/types';
+import { getNativeBridge, isNativePlatform } from '@/native/LocalAgentBridge';
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve) => {
@@ -36,6 +38,38 @@ export function SettingsPage() {
   const { detectApps } = useAppDetection();
   const [storage, setStorage] = useState({ used: 0, quota: 0, percent: 0 });
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [importData, setImportData] = useState<any>(null);
+  const [showImportMode, setShowImportMode] = useState(false);
+  const [accessibilityEnabled, setAccessibilityEnabled] = useState(false);
+
+  useEffect(() => {
+    if (isNativePlatform()) {
+      const bridge = getNativeBridge();
+      if (bridge) {
+        bridge.getAccessibilityStatus().then((status) => {
+          setAccessibilityEnabled(status.enabled);
+        }).catch(() => {});
+      }
+    }
+  }, []);
+
+  const handleAccessibilityToggle = async () => {
+    if (!accessibilityEnabled) {
+      const bridge = getNativeBridge();
+      if (bridge) {
+        await bridge.requestAccessibilityPermission();
+        // After user returns, re-check status
+        setTimeout(async () => {
+          const status = await bridge.getAccessibilityStatus();
+          setAccessibilityEnabled(status.enabled);
+        }, 2000);
+      }
+    } else {
+      setAccessibilityEnabled(false);
+      // Update preference
+      await db.userPreferences.update(1, { accessibilityCaptureEnabled: false });
+    }
+  };
 
   useEffect(() => {
     getStorageUsage().then(setStorage);
@@ -98,53 +132,74 @@ export function SettingsPage() {
       try {
         const text = await file.text();
         const data = JSON.parse(text);
-
-        // Restore dates from strings
-        const restoreDates = (arr: any[], fields: string[]) =>
-          arr.map((item: any) => {
-            const restored = { ...item };
-            for (const f of fields) {
-              if (typeof restored[f] === 'string') restored[f] = new Date(restored[f]);
-            }
-            // Restore media blobs from base64
-            if (restored.media) {
-              restored.media = restored.media.map((m: any) => {
-                if (m.blobData) {
-                  const blob = base64ToBlob(m.blobData, m.mimeType);
-                  return { ...m, blob, blobData: undefined };
-                }
-                return m;
-              });
-            }
-            return restored;
-          });
-
-        if (data.conversations) {
-          const convs = restoreDates(data.conversations, ['createdAt', 'updatedAt']);
-          await db.conversations.bulkPut(convs);
+        if (!data.version && !data.conversations) {
+          toast('无效的备份文件', 'error');
+          return;
         }
-        if (data.messages) {
-          const msgs = restoreDates(data.messages, ['createdAt']);
-          await db.messages.bulkPut(msgs);
-        }
-        if (data.dailyStats) {
-          const stats = restoreDates(data.dailyStats, ['firstQuestionAt', 'lastQuestionAt']);
-          await db.dailyStats.bulkPut(stats);
-        }
-        if (data.personalityTags) {
-          const tags = restoreDates(data.personalityTags, ['createdAt']);
-          await db.personalityTags.bulkPut(tags);
-        }
-        if (data.userPreferences) {
-          await db.userPreferences.put(data.userPreferences);
-        }
-        toast('数据已导入，正在刷新...', 'success');
-        setTimeout(() => window.location.reload(), 1000);
+        setImportData(data);
+        setShowImportMode(true);
       } catch {
         toast('导入失败，请检查文件格式', 'error');
       }
     };
     input.click();
+  };
+
+  const doImport = async (mode: 'merge' | 'replace') => {
+    if (!importData) return;
+    const data = importData;
+
+    const restoreDates = (arr: any[], fields: string[]) =>
+      arr.map((item: any) => {
+        const restored = { ...item };
+        for (const f of fields) {
+          if (typeof restored[f] === 'string') restored[f] = new Date(restored[f]);
+        }
+        if (restored.media) {
+          restored.media = restored.media.map((m: any) => {
+            if (m.blobData) {
+              const blob = base64ToBlob(m.blobData, m.mimeType);
+              return { ...m, blob, blobData: undefined };
+            }
+            return m;
+          });
+        }
+        return restored;
+      });
+
+    if (mode === 'replace') {
+      await Promise.all([
+        db.conversations.clear(),
+        db.messages.clear(),
+        db.dailyStats.clear(),
+        db.personalityTags.clear(),
+      ]);
+    }
+
+    if (data.conversations) {
+      const convs = restoreDates(data.conversations, ['createdAt', 'updatedAt']);
+      await db.conversations.bulkPut(convs);
+    }
+    if (data.messages) {
+      const msgs = restoreDates(data.messages, ['createdAt']);
+      await db.messages.bulkPut(msgs);
+    }
+    if (data.dailyStats) {
+      const stats = restoreDates(data.dailyStats, ['firstQuestionAt', 'lastQuestionAt']);
+      await db.dailyStats.bulkPut(stats);
+    }
+    if (data.personalityTags) {
+      const tags = restoreDates(data.personalityTags, ['createdAt']);
+      await db.personalityTags.bulkPut(tags);
+    }
+    if (data.userPreferences) {
+      await db.userPreferences.put(data.userPreferences);
+    }
+
+    setShowImportMode(false);
+    setImportData(null);
+    toast(mode === 'replace' ? '数据已覆盖恢复，正在刷新...' : '数据已合并导入，正在刷新...', 'success');
+    setTimeout(() => window.location.reload(), 1000);
   };
 
   const handleClearAll = async () => {
@@ -163,7 +218,12 @@ export function SettingsPage() {
 
   return (
     <div className="p-4 md:p-6 space-y-6 pb-20">
-      <h2 className="text-lg font-bold text-slate-800 dark:text-slate-200">设置</h2>
+      <div className="flex items-center gap-3">
+        <Link to="/chat" className="p-1.5 -ml-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" aria-label="返回对话">
+          <ArrowLeft className="w-5 h-5 text-slate-500" />
+        </Link>
+        <h2 className="text-lg font-bold text-slate-800 dark:text-slate-200">设置</h2>
+      </div>
 
       {/* Appearance */}
       <section className="space-y-3">
@@ -268,6 +328,51 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Accessibility Capture (experimental) */}
+      <section className="space-y-3">
+        <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+          实验功能
+        </h3>
+        <div className="rounded-2xl glass-card divide-y divide-slate-100 dark:divide-slate-800">
+          <div className="px-4 py-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AccessibilityIcon className="w-5 h-5 text-purple-500" />
+                <div>
+                  <span className="text-sm text-slate-700 dark:text-slate-300">
+                    自动捕获回答（实验）
+                  </span>
+                  <p className="text-xs text-slate-400 mt-0.5 max-w-[240px]">
+                    开启后，跳转到 DeepSeek/豆包提问时，可自动识别目标 App 屏幕上的回答文本并带回本 App 确认保存
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={handleAccessibilityToggle}
+                className={`relative w-11 h-6 rounded-full transition-colors ${
+                  accessibilityEnabled
+                    ? 'bg-purple-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <div
+                  className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    accessibilityEnabled ? 'left-5' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+            {accessibilityEnabled && (
+              <div className="mt-3 p-3 rounded-xl bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800">
+                <p className="text-xs text-purple-700 dark:text-purple-300 leading-relaxed">
+                  本功能需要 Android 无障碍权限。开启后仅在你主动跳转到 DeepSeek/豆包提问后的短时间内读取目标 App 屏幕文字，不会长期监听其他应用，不会上传捕获内容。可随时关闭。
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Data management */}
       <section className="space-y-3">
         <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">数据管理</h3>
@@ -340,6 +445,58 @@ export function SettingsPage() {
                 确认清除
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import mode selection */}
+      {showImportMode && importData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 max-w-sm w-full shadow-xl">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
+                <Upload className="w-5 h-5 text-blue-500" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-slate-800 dark:text-slate-200">
+                  选择导入方式
+                </h3>
+                <p className="text-sm text-slate-500">
+                  备份版本: {importData.version || '未知'} ·
+                  {importData.conversations?.length || 0} 个会话
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2 mb-6">
+              <button
+                onClick={() => doImport('merge')}
+                className="w-full text-left p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  合并导入
+                </span>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  保留现有数据，将备份中的记录合并进来（重复ID会更新）
+                </p>
+              </button>
+              <button
+                onClick={() => doImport('replace')}
+                className="w-full text-left p-3 rounded-xl border border-amber-200 dark:border-amber-800 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-colors"
+              >
+                <span className="text-sm font-semibold text-amber-600 dark:text-amber-400">
+                  覆盖恢复
+                </span>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  先清除本地所有数据，再用备份完全恢复（不可撤销）
+                </p>
+              </button>
+            </div>
+            <button
+              onClick={() => { setShowImportMode(false); setImportData(null); }}
+              className="w-full py-2.5 rounded-xl text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              取消
+            </button>
           </div>
         </div>
       )}

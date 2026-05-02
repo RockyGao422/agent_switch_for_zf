@@ -22,7 +22,17 @@ export interface MediaAttachment {
   duration?: number;
 }
 
-export type BridgeStatus = 'pending' | 'completed' | 'failed' | 'manual';
+export type MessageBridgeStatus = 'pending' | 'completed' | 'failed' | 'manual';
+
+export type BridgeSendStatus =
+  | 'pending_user_send'
+  | 'shared_to_agent'
+  | 'opened_with_clipboard'
+  | 'waiting_for_user_response'
+  | 'completed'
+  | 'failed';
+
+export type BridgeMethod = 'share_intent' | 'clipboard_open' | 'manual_paste' | 'share_back';
 
 export interface Message {
   id?: number;
@@ -31,7 +41,13 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   media?: MediaAttachment[];
-  bridgeStatus?: BridgeStatus;
+  bridgeStatus?: MessageBridgeStatus;
+  bridgeSendStatus?: BridgeSendStatus;
+  bridgeMethod?: BridgeMethod;
+  externalPackageName?: string;
+  pendingQuestionText?: string;
+  sentToExternalAt?: Date;
+  returnedFromExternalAt?: Date;
   createdAt: Date;
 }
 
@@ -62,10 +78,23 @@ export interface AppDetection {
   doubao: boolean | null;
 }
 
+export interface DetectedPackageInfo {
+  installed: boolean | null;
+  packageName?: string;
+  versionName?: string;
+  versionCode?: number;
+  lastCheckedAt?: Date;
+}
+
 export interface UserPreferences {
   id?: number;
   defaultAgentId: AgentId;
   appDetection: AppDetection;
+  detectedPackages?: {
+    deepseek?: DetectedPackageInfo;
+    doubao?: DetectedPackageInfo;
+  };
+  accessibilityCaptureEnabled?: boolean;
   theme: 'light' | 'dark';
   onboardingCompleted: boolean;
   lastActiveConversationId: number | null;
@@ -95,6 +124,7 @@ export interface AgentConfig {
   webUrl: string;
   deepLinkScheme: string;
   packageName: string;
+  packageCandidates: string[];
   storeUrl: string;
 }
 

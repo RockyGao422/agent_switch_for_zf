@@ -20,12 +20,13 @@ export async function incrementDailyStats(
       lastQuestionAt: new Date(),
     });
   } else {
+    // First question of the day — session counting is handled by incrementSessionCount
     await db.dailyStats.add({
       date: today,
       agentId,
       questionCount: 1,
       totalWords: questionText.length,
-      sessionCount: 1,
+      sessionCount: 0,
       firstQuestionAt: new Date(),
       lastQuestionAt: new Date(),
     });

@@ -1,6 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
-import { useParams } from 'react-router-dom';
-import type { MediaAttachment } from '@/types';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import type { MediaAttachment, AgentId } from '@/types';
 import { useAgentContext } from '@/context/AgentContext';
 import { useConversationContext } from '@/context/ConversationContext';
 import { useAppContext } from '@/context/AppContext';
@@ -13,9 +13,11 @@ import { AttachmentPreview } from '@/components/chat/AttachmentPreview';
 import { BridgeActionPanel } from '@/components/chat/BridgeActionPanel';
 import { Download, ExternalLink } from 'lucide-react';
 import { AGENTS } from '@/constants/agents';
+import { db } from '@/db';
 
 export function ChatPage() {
   const { conversationId } = useParams<{ conversationId: string }>();
+  const navigate = useNavigate();
   const { currentAgentId, appDetection } = useAgentContext();
   const {
     activeConversationId,
@@ -28,6 +30,7 @@ export function ChatPage() {
   const {
     messages,
     isLoading,
+    getPendingBridge,
     addUserMessage,
     createPendingAssistantMessage,
     completeAssistantMessage,
@@ -37,34 +40,64 @@ export function ChatPage() {
   const [pendingAttachments, setPendingAttachments] = useState<MediaAttachment[]>([]);
   const [showBridge, setShowBridge] = useState(false);
   const [initialRouteHandled, setInitialRouteHandled] = useState(false);
+  const bridgeAgentRef = useRef<AgentId>('deepseek');
 
-  // Handle route param — only on initial load
+  // Handle route param — validate then either load or create
   useEffect(() => {
     if (!isConversationReady || initialRouteHandled) return;
 
-    if (conversationId) {
-      const id = parseInt(conversationId, 10);
-      if (!isNaN(id)) {
-        switchConversation(id);
-        setInitialRouteHandled(true);
-        return;
+    async function handleRoute() {
+      if (conversationId) {
+        const id = parseInt(conversationId, 10);
+        if (!isNaN(id)) {
+          // Validate the conversation exists and is not archived
+          const conv = await db.conversations.get(id);
+          if (conv && !conv.isArchived) {
+            switchConversation(id);
+            setInitialRouteHandled(true);
+            return;
+          } else {
+            // Invalid or archived — clear preference and redirect to /chat
+            await db.userPreferences.update(1, { lastActiveConversationId: null });
+            navigate('/chat', { replace: true });
+            return;
+          }
+        }
       }
+
+      // No valid conversationId in URL — use last active or create new
+      if (!activeConversationId) {
+        createConversation(currentAgentId);
+      }
+      setInitialRouteHandled(true);
     }
 
-    // No valid conversationId in URL and no active conversation — create one
-    if (!activeConversationId) {
-      createConversation(currentAgentId);
-    }
-    setInitialRouteHandled(true);
-  }, [conversationId, isConversationReady]); // Intentionally not depending on activeConversationId to avoid race
+    handleRoute();
+  }, [conversationId, isConversationReady]); // intentionally not depending on activeConversationId
 
-  // Ensure a conversation always exists after initial route handling
+  // Ensure a conversation always exists after initial handling
   useEffect(() => {
     if (!initialRouteHandled || !isConversationReady) return;
     if (!activeConversationId) {
       createConversation(currentAgentId);
     }
   }, [activeConversationId, initialRouteHandled, isConversationReady, currentAgentId, createConversation]);
+
+  // Restore pending bridge after refresh
+  useEffect(() => {
+    if (!initialRouteHandled || !activeConversationId) return;
+
+    const pending = getPendingBridge();
+    if (
+      pending &&
+      pending.conversationId === activeConversationId &&
+      pending.questionText
+    ) {
+      setPendingQuestion(pending.questionText);
+      bridgeAgentRef.current = pending.agentId;
+      setShowBridge(true);
+    }
+  }, [initialRouteHandled, activeConversationId, getPendingBridge]);
 
   const handleAttachMedia = useCallback((attachments: MediaAttachment[]) => {
     setPendingAttachments((prev) => [...prev, ...attachments]);
@@ -97,7 +130,17 @@ export function ChatPage() {
         pendingAttachments.length > 0 ? pendingAttachments : undefined,
       );
       setPendingAttachments([]);
-      await createPendingAssistantMessage(currentAgentId);
+
+      // Create pending assistant message with bridge metadata
+      await createPendingAssistantMessage(
+        currentAgentId,
+        text,
+        'pending_user_send',
+        undefined,
+        undefined,
+      );
+
+      bridgeAgentRef.current = currentAgentId;
       setPendingQuestion(text);
       setShowBridge(true);
       await refreshConversations();
@@ -113,7 +156,6 @@ export function ChatPage() {
   );
 
   const agentInstalled = appDetection[currentAgentId];
-  // Show hint when not confirmed installed (false or null)
   const showDownloadHint = agentInstalled !== true;
 
   return (
@@ -164,7 +206,7 @@ export function ChatPage() {
 
       {showBridge && pendingQuestion ? (
         <BridgeActionPanel
-          agentId={currentAgentId}
+          agentId={bridgeAgentRef.current}
           questionText={pendingQuestion}
           onResponseReceived={handleBridgeResponse}
         />

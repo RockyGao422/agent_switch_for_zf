@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Switch</string>
+    <string name="accessibility_service_description">
+        Agent Switch 自动捕获回答服务。仅在用户主动跳转到 DeepSeek/豆包提问后短时内读取目标 App 屏幕文本，用于识别 AI 回答并保存到本地会话。不会长期监听其他应用，不会上传捕获内容。用户可以随时在系统设置中关闭。
+    </string>
+</resources>

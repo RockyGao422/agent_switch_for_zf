@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
 import type { Conversation, AgentId } from '@/types';
 import { db, initPreferences } from '@/db';
+import { incrementSessionCount } from '@/services/statsCalculator';
 
 interface ConversationContextValue {
   conversations: Conversation[];
@@ -37,20 +38,25 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshConversations();
-    initPreferences().then((prefs) => {
+    async function init() {
+      await refreshConversations();
+      const prefs = await initPreferences();
+
       if (prefs.lastActiveConversationId) {
-        // Validate the conversation exists before setting it
-        db.conversations.get(prefs.lastActiveConversationId).then((conv) => {
-          if (conv && !conv.isArchived) {
-            setActiveConversationId(prefs.lastActiveConversationId!);
-          } else {
-            db.userPreferences.update(1, { lastActiveConversationId: null });
-          }
-        });
+        // Validate the conversation exists AND is not archived before setting
+        const conv = await db.conversations.get(prefs.lastActiveConversationId);
+        if (conv && !conv.isArchived) {
+          setActiveConversationId(prefs.lastActiveConversationId);
+        } else {
+          await db.userPreferences.update(1, { lastActiveConversationId: null });
+        }
       }
+
+      // Only mark ready AFTER all async validation is complete
       setIsReady(true);
-    });
+    }
+
+    init();
   }, [refreshConversations]);
 
   const createConversation = useCallback(
@@ -68,6 +74,8 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
       const id = await db.conversations.add(conv);
       setActiveConversationId(id as number);
       await db.userPreferences.update(1, { lastActiveConversationId: id as number });
+      // Track session count
+      await incrementSessionCount(agentId);
       await refreshConversations();
       return id as number;
     },

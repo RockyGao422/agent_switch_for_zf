@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { Message, MediaAttachment, AgentId } from '@/types';
+import type { Message, MediaAttachment, AgentId, BridgeSendStatus, BridgeMethod } from '@/types';
 import { db } from '@/db';
 import { incrementDailyStats } from '@/services/statsCalculator';
 
@@ -10,6 +10,8 @@ interface PendingBridge {
   conversationId: number;
   agentId: AgentId;
   questionText: string;
+  bridgeSendStatus?: BridgeSendStatus;
+  bridgeMethod?: BridgeMethod;
   timestamp: number;
 }
 
@@ -81,7 +83,13 @@ export function useMessages(conversationId: number | null) {
   );
 
   const createPendingAssistantMessage = useCallback(
-    async (agentId: AgentId): Promise<number | null> => {
+    async (
+      agentId: AgentId,
+      questionText: string,
+      bridgeSendStatus?: BridgeSendStatus,
+      bridgeMethod?: BridgeMethod,
+      externalPackageName?: string,
+    ): Promise<number | null> => {
       if (!conversationId) return null;
 
       const msg: Message = {
@@ -90,6 +98,11 @@ export function useMessages(conversationId: number | null) {
         role: 'assistant',
         content: '',
         bridgeStatus: 'pending',
+        bridgeSendStatus: bridgeSendStatus || 'pending_user_send',
+        bridgeMethod,
+        externalPackageName,
+        pendingQuestionText: questionText,
+        sentToExternalAt: new Date(),
         createdAt: new Date(),
       };
 
@@ -100,7 +113,9 @@ export function useMessages(conversationId: number | null) {
         messageId: msgId as number,
         conversationId,
         agentId,
-        questionText: '',
+        questionText,
+        bridgeSendStatus,
+        bridgeMethod,
         timestamp: Date.now(),
       };
       sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
@@ -113,25 +128,32 @@ export function useMessages(conversationId: number | null) {
 
   const completeAssistantMessage = useCallback(
     async (content: string, bridgeStatus: 'completed' | 'failed' | 'manual') => {
-      // Find the pending message — use sessionStorage or search DB
       let msgId: number | null = null;
+      let pendingConvId: number | null = null;
 
       try {
         const stored = sessionStorage.getItem(PENDING_KEY);
         if (stored) {
           const pending: PendingBridge = JSON.parse(stored);
-          msgId = pending.messageId;
+          // Validate pending belongs to current conversation
+          if (pending.conversationId === conversationId) {
+            msgId = pending.messageId;
+            pendingConvId = pending.conversationId;
+          }
         }
       } catch { /* ignore */ }
 
-      // Fallback: find the most recent pending message in this conversation
+      // Fallback: find most recent pending message in THIS conversation
       if (!msgId && conversationId) {
         const pendingMsg = await db.messages
           .where('[conversationId+createdAt]')
           .between([conversationId, new Date(0)], [conversationId, new Date()])
           .and((m) => m.role === 'assistant' && m.bridgeStatus === 'pending')
           .last();
-        if (pendingMsg?.id) msgId = pendingMsg.id;
+        if (pendingMsg?.id) {
+          msgId = pendingMsg.id;
+          pendingConvId = pendingMsg.conversationId;
+        }
       }
 
       if (!msgId || !conversationId) return;
@@ -139,11 +161,14 @@ export function useMessages(conversationId: number | null) {
       await db.messages.update(msgId, {
         content,
         bridgeStatus,
+        bridgeSendStatus: 'completed',
+        returnedFromExternalAt: new Date(),
       });
 
-      const conv = await db.conversations.get(conversationId);
+      // Only increment messageCount for the conversation that OWNS the pending message
+      const conv = await db.conversations.get(pendingConvId || conversationId);
       if (conv) {
-        await db.conversations.update(conversationId, {
+        await db.conversations.update(pendingConvId || conversationId, {
           messageCount: conv.messageCount + 1,
           updatedAt: new Date(),
         });
